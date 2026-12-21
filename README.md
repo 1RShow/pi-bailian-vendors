@@ -26,7 +26,7 @@ pi install git:github.com/1RShow/pi-bailian-vendors
 Pin a specific release tag:
 
 ```bash
-pi install git:github.com/1RShow/pi-bailian-vendors@v0.9.0
+pi install git:github.com/1RShow/pi-bailian-vendors@v0.9.1
 ```
 
 Install for the current project only:

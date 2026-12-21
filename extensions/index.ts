@@ -1,3 +1,4 @@
+import https from "node:https";
 import type { ExtensionAPI, ExtensionCommandContext, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import {
 	buildModelCatalog,
@@ -14,6 +15,7 @@ import { ensureModelListLabelOrder } from "./ui-patch.ts";
 
 const DISCOVERY_CACHE_TTL_MS = 30_000;
 const DISCOVERY_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 function sanitizeRemoteMessage(value: unknown, apiKey: string): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -22,9 +24,9 @@ function sanitizeRemoteMessage(value: unknown, apiKey: string): string | undefin
 	return text ? text.slice(0, 300) : undefined;
 }
 
-async function readErrorMessage(response: Response, apiKey: string): Promise<string | undefined> {
+function parseErrorMessage(body: string, apiKey: string): string | undefined {
 	try {
-		const payload = (await response.json()) as { message?: unknown; error?: { message?: unknown } | string };
+		const payload = JSON.parse(body) as { message?: unknown; error?: { message?: unknown } | string };
 		const message = payload?.message ?? (typeof payload?.error === "string" ? payload.error : payload?.error?.message);
 		return sanitizeRemoteMessage(message, apiKey);
 	} catch {
@@ -32,32 +34,113 @@ async function readErrorMessage(response: Response, apiKey: string): Promise<str
 	}
 }
 
-async function fetchCatalog(baseUrl: string, apiKey: string, signal: AbortSignal): Promise<ProviderModelConfig[]> {
-	let response: Response;
-	try {
-		response = await fetch(`${baseUrl}/models`, {
-			headers: {
-				Accept: "application/json",
-				Authorization: `Bearer ${apiKey}`,
+/**
+ * Use node:https with agent:false instead of global fetch() (Undici) to avoid the
+ * Windows Node.js v24 libuv teardown assertion (src\win\async.c:76) on CLI exit.
+ */
+function httpsGetText(urlString: string, apiKey: string, timeoutMs: number): Promise<{ status: number; body: string }> {
+	return new Promise((resolve, reject) => {
+		const url = new URL(urlString);
+		if (url.protocol !== "https:") {
+			reject(new Error("Bailian model discovery requires an https URL"));
+			return;
+		}
+
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+
+		const settle = (fn: () => void): void => {
+			if (settled) return;
+			settled = true;
+			if (timer) {
+				clearTimeout(timer);
+				timer = undefined;
+			}
+			fn();
+		};
+
+		const req = https.request(
+			url,
+			{
+				method: "GET",
+				agent: false,
+				headers: {
+					Accept: "application/json",
+					Authorization: `Bearer ${apiKey}`,
+					Connection: "close",
+				},
 			},
-			signal,
+			(res) => {
+				const chunks: Buffer[] = [];
+				let totalBytes = 0;
+
+				res.on("data", (chunk: Buffer | string) => {
+					if (settled) return;
+					const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+					totalBytes += buffer.length;
+					if (totalBytes > MAX_RESPONSE_BYTES) {
+						const err = new Error("Bailian model discovery response exceeded size limit");
+						res.destroy(err);
+						req.destroy(err);
+						settle(() => reject(err));
+						return;
+					}
+					chunks.push(buffer);
+				});
+
+				res.on("error", (error) => {
+					settle(() => reject(error));
+				});
+
+				res.on("end", () => {
+					const status = res.statusCode ?? 0;
+					const body = Buffer.concat(chunks).toString("utf8");
+					settle(() => resolve({ status, body }));
+				});
+
+				res.on("close", () => {
+					if (!res.complete) {
+						settle(() => reject(new Error("connection closed prematurely")));
+					}
+				});
+			},
+		);
+
+		timer = setTimeout(() => {
+			const err = new Error(`request timed out after ${timeoutMs}ms`);
+			req.destroy(err);
+			settle(() => reject(err));
+		}, timeoutMs);
+
+		req.on("error", (error) => {
+			settle(() => reject(error));
 		});
+
+		req.end();
+	});
+}
+
+async function fetchCatalog(baseUrl: string, apiKey: string, timeoutMs: number): Promise<ProviderModelConfig[]> {
+	let status: number;
+	let body: string;
+	try {
+		({ status, body } = await httpsGetText(`${baseUrl}/models`, apiKey, timeoutMs));
 	} catch (error) {
-		if (signal.aborted) throw error;
-		throw new Error(`Bailian model discovery request failed: ${error instanceof Error ? error.message : "network error"}`);
+		const message = sanitizeRemoteMessage(error instanceof Error ? error.message : undefined, apiKey) ?? "network error";
+		throw new Error(`Bailian model discovery request failed: ${message}`);
 	}
 
-	if (!response.ok) {
-		const remoteMessage = await readErrorMessage(response, apiKey);
-		const hint = response.status === 401 || response.status === 403 ? " Check that the API key matches the configured region." : "";
+	if (status < 200 || status >= 300) {
+		const remoteMessage = parseErrorMessage(body, apiKey);
+		const hint = status === 401 || status === 403 ? " Check that the API key matches the configured region." : "";
 		throw new Error(
-			`Bailian model discovery failed with HTTP ${response.status}${remoteMessage ? `: ${remoteMessage}` : ""}.${hint}`,
+			`Bailian model discovery failed with HTTP ${status}${remoteMessage ? `: ${remoteMessage}` : ""}.${hint}`,
 		);
 	}
 
 	let payload: unknown;
 	try {
-		payload = await response.json();
+		payload = JSON.parse(body);
 	} catch {
 		throw new Error("Bailian model discovery returned invalid JSON");
 	}
@@ -104,7 +187,7 @@ function discoverModels(baseUrl: string, apiKey: string, signal: AbortSignal | u
 		const created: DiscoveryCacheEntry = {
 			key,
 			at: now,
-			promise: fetchCatalog(baseUrl, apiKey, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)),
+			promise: fetchCatalog(baseUrl, apiKey, DISCOVERY_TIMEOUT_MS),
 		};
 		created.promise.catch(() => {
 			if (discoveryCache === created) discoveryCache = undefined;
