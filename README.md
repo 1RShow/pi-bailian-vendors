@@ -26,7 +26,7 @@ pi install git:github.com/1RShow/pi-bailian-vendors
 Pin a specific release tag:
 
 ```bash
-pi install git:github.com/1RShow/pi-bailian-vendors@v0.9.1
+pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.0
 ```
 
 Install for the current project only:
@@ -52,10 +52,17 @@ Requires Node.js 22.19+ and Pi 1.x (tested on Pi 1.10.0).
 
 ```bash
 pi install git:github.com/1RShow/pi-bailian-vendors
+pi
+```
+
+Inside Pi, run `/login` → **Sign in with an API key** → **`bailian(All Vendors)`** (or run `/login bailian`), then paste your DashScope API key once. Pi saves it in `~/.pi/agent/auth.json` under `bailian` and unlocks all 10 `bailian-*` vendor groups immediately (no restart needed).
+
+Environment variables still work as a fallback when no `/login bailian` credential is stored (stored `/login` credentials take priority):
+
+```bash
 export DASHSCOPE_API_KEY="sk-..."
 # Windows PowerShell:
 # $env:DASHSCOPE_API_KEY="sk-..."
-pi
 ```
 
 Run `/model` inside Pi: every model carries its vendor badge (e.g. `[bailian-qwen]`) and category label (e.g. `LLM`), and you can search by `qwen`, `kimi`, `glm`, `deepseek`, `minimax`, `mimo`, etc. CLI equivalents:
@@ -65,7 +72,11 @@ pi --list-models qwen
 pi --model bailian-qwen/qwen4-max
 ```
 
-The plugin only reads the `DASHSCOPE_API_KEY` environment variable and never stores or prints your API key.
+To remove the stored credential, run `/logout bailian` inside Pi (or `pi auth logout bailian`).
+
+> Note: When the auto UI patch is enabled (default), `/login` → **Sign in with an API key** hides the 10 `bailian-*` ambient-only entries so only **`bailian(All Vendors)`** appears (other built-in providers are untouched). If `PI_BAILIAN_VENDORS_NO_UI_PATCH=1` is set, those 10 ambient-only entries remain visible and point back to `/login bailian` or `DASHSCOPE_API_KEY`.
+
+The plugin never hardcodes, logs, or prints your API key (credentials saved via `/login` are managed by Pi in `~/.pi/agent/auth.json`).
 
 ## Model categories
 
@@ -75,15 +86,19 @@ Each model is classified by product line and shown as `label` in the `/model` li
 - **Multimodal** — omni models (ID contains `omni`; text + image, etc., e.g. `qwen3.8-omni-flash`)
 - **Vision** — VL vision-understanding models (ID has a `vl` segment, e.g. `qwen3-vl-plus`)
 
-## Category label position (auto UI patch)
+## Category label position & `/login` menu (auto UI patch)
 
-Pi's built-in `/model` picker renders a model's `label` before its `[provider]` badge. When the plugin loads, it checks pi's installed selector files and patches them so the category label appears after the provider badge:
+Pi's built-in `/model` picker renders a model's `label` before its `[provider]` badge, and `/login` → **Sign in with an API key** lists every registered provider with API-key auth. When the plugin loads, it checks pi's installed UI files and patches them so:
+
+- The category label appears after the provider badge:
 
 ```text
 kimi-k3.1-pro [bailian-kimi] · LLM
 ```
 
-- Applied automatically once on first load (idempotent, no-op afterwards); restart pi once after the first patch so the running UI picks up the new order
+- `/login` → **Sign in with an API key** shows only the single **`bailian(All Vendors)`** entry instead of all 10 `bailian-*` vendor groups (other built-in providers are untouched)
+
+- Applied automatically once on first load (idempotent, no-op afterwards); restart pi once after the first patch so the running UI picks up the changes
 - Re-applied automatically after a pi update or reinstall (tracked per pi version in `~/.pi/agent/bailian-vendors-ui-patch.json`)
 - Set `PI_BAILIAN_VENDORS_NO_UI_PATCH=1` to opt out of this UI patch
 
@@ -134,7 +149,7 @@ Built-in default recommended models (flagship per vendor per category):
 
 ## Region and endpoint
 
-API keys are **region-bound**. The default is the mainland China endpoint:
+API keys are **region-bound**. Region and endpoint are configured via environment variables (the `/login bailian` prompt only asks for the API key). The default is the mainland China endpoint:
 
 ```text
 https://dashscope.aliyuncs.com/compatible-mode/v1

@@ -1,10 +1,21 @@
 import https from "node:https";
-import type { ExtensionAPI, ExtensionCommandContext, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { openAICompletionsApi } from "@earendil-works/pi-ai";
+import type { Model, Provider, ProviderAuth } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	BAILIAN_AUTH_PROVIDER_ID,
+	BAILIAN_AUTH_PROVIDER_NAME,
+	checkBailianAuth,
+	resolveBailianAuth,
+	resolveBailianRefreshAuth,
+	runBailianLogin,
+	safeDefaultBaseUrl,
+} from "./auth.ts";
+import {
+	type BailianModelDefinition,
 	buildModelCatalog,
 	parseModelListResponse,
 	RECOMMENDED_MODEL_IDS,
-	resolveBaseUrl,
 	STATIC_FALLBACK_CATALOG,
 } from "./helpers.ts";
 import { CATEGORY_LABELS, classifyCategory, classifyVendor, VENDOR_PROVIDERS } from "./vendors.ts";
@@ -120,7 +131,7 @@ function httpsGetText(urlString: string, apiKey: string, timeoutMs: number): Pro
 	});
 }
 
-async function fetchCatalog(baseUrl: string, apiKey: string, timeoutMs: number): Promise<ProviderModelConfig[]> {
+async function fetchCatalog(baseUrl: string, apiKey: string, timeoutMs: number): Promise<BailianModelDefinition[]> {
 	let status: number;
 	let body: string;
 	try {
@@ -144,13 +155,13 @@ async function fetchCatalog(baseUrl: string, apiKey: string, timeoutMs: number):
 	} catch {
 		throw new Error("Bailian model discovery returned invalid JSON");
 	}
-	return buildModelCatalog(parseModelListResponse(payload)) as ProviderModelConfig[];
+	return buildModelCatalog(parseModelListResponse(payload));
 }
 
 interface DiscoveryCacheEntry {
 	key: string;
 	at: number;
-	promise: Promise<ProviderModelConfig[]>;
+	promise: Promise<BailianModelDefinition[]>;
 }
 
 let discoveryCache: DiscoveryCacheEntry | undefined;
@@ -176,7 +187,7 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
 }
 
 /** All vendor providers share one /models request per refresh burst. */
-function discoverModels(baseUrl: string, apiKey: string, signal: AbortSignal | undefined): Promise<ProviderModelConfig[]> {
+function discoverModels(baseUrl: string, apiKey: string, signal: AbortSignal | undefined): Promise<BailianModelDefinition[]> {
 	if (!apiKey) {
 		return Promise.reject(new Error("DASHSCOPE_API_KEY is not set; Bailian model discovery cannot authenticate"));
 	}
@@ -198,22 +209,46 @@ function discoverModels(baseUrl: string, apiKey: string, signal: AbortSignal | u
 	return raceAbort(entry.promise, signal);
 }
 
-let lastCatalog: ProviderModelConfig[] = [];
+let lastCatalog: BailianModelDefinition[] = [];
 
 /** Latest discovered catalog (unfiltered), for picking custom recommended models. */
-function knownCatalog(): ProviderModelConfig[] {
-	return lastCatalog.length > 0 ? lastCatalog : (STATIC_FALLBACK_CATALOG as ProviderModelConfig[]);
+function knownCatalog(): BailianModelDefinition[] {
+	return lastCatalog.length > 0 ? lastCatalog : STATIC_FALLBACK_CATALOG;
 }
 
-function filterModelsForVendor(
-	vendorKey: VendorKey,
-	catalog: readonly ProviderModelConfig[],
+function toPiModel(providerId: string, baseUrl: string, model: BailianModelDefinition): Model<"openai-completions"> {
+	return {
+		id: model.id,
+		name: model.name,
+		...(model.label ? { label: model.label } : {}),
+		api: "openai-completions",
+		provider: providerId,
+		baseUrl,
+		reasoning: model.reasoning,
+		...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+		input: [...model.input],
+		cost: { ...model.cost },
+		contextWindow: model.contextWindow,
+		maxTokens: model.maxTokens,
+		compat: { ...model.compat },
+	};
+}
+
+function toPiModels(
+	providerId: string,
+	baseUrl: string,
+	models: readonly BailianModelDefinition[],
+): Model<"openai-completions">[] {
+	return models.map((model) => toPiModel(providerId, baseUrl, model));
+}
+
+function filterByConfig(
+	models: readonly Model<"openai-completions">[],
 	config: BailianVendorsConfig,
-): ProviderModelConfig[] {
+): Model<"openai-completions">[] {
+	if (!config.onlyRecommended) return [...models];
 	const recommended = new Set(effectiveRecommended(config));
-	return catalog.filter(
-		(model) => classifyVendor(model.id) === vendorKey && (!config.onlyRecommended || recommended.has(model.id)),
-	);
+	return models.filter((model) => recommended.has(model.id));
 }
 
 function countVisibleBailianModels(ctx: ExtensionCommandContext): number {
@@ -245,10 +280,10 @@ const CATEGORY_ORDER: readonly ModelCategory[] = ["llm", "multimodal", "vision"]
 
 interface CategoryGroup {
 	category: ModelCategory;
-	models: ProviderModelConfig[];
+	models: BailianModelDefinition[];
 }
 
-function groupByCategory(models: readonly ProviderModelConfig[]): CategoryGroup[] {
+function groupByCategory(models: readonly BailianModelDefinition[]): CategoryGroup[] {
 	return CATEGORY_ORDER.map((category) => ({
 		category,
 		models: models.filter((model) => classifyCategory(model.id) === category),
@@ -259,7 +294,7 @@ async function toggleRecommendedModels(
 	ctx: ExtensionCommandContext,
 	config: BailianVendorsConfig,
 	title: string,
-	models: readonly ProviderModelConfig[],
+	models: readonly BailianModelDefinition[],
 ): Promise<BailianVendorsConfig> {
 	for (;;) {
 		const selected = new Set(effectiveRecommended(config));
@@ -408,39 +443,144 @@ async function handleCommandArgs(ctx: ExtensionCommandContext, args: string): Pr
 }
 
 export default function bailianVendorsExtension(pi: ExtensionAPI): void {
-	const baseUrl = resolveBaseUrl(process.env);
-	const initialConfig = loadConfig();
+	const defaultBaseUrl = safeDefaultBaseUrl(process.env);
+	const openAIStreams = openAICompletionsApi();
+	let activeCtx: ExtensionContext | undefined;
+	let needsVendorRefreshAfterLogin = false;
+	let lastSyncedKey = resolveBailianRefreshAuth()?.apiKey ?? "";
+
+	const scheduleVendorRefresh = (notifyMessage?: string): void => {
+		if (!activeCtx) return;
+		const ctx = activeCtx;
+		const timer = setTimeout(() => {
+			void ctx.modelRegistry
+				.refresh()
+				.then(() => {
+					if (notifyMessage) ctx.ui.notify(notifyMessage, "info");
+				})
+				.catch(() => {});
+		}, 0);
+		timer.unref?.();
+	};
 
 	const uiPatch = ensureModelListLabelOrder();
-	if (uiPatch.changed || uiPatch.error) {
-		pi.on("session_start", async (_event, ctx) => {
-			if (uiPatch.error) {
-				ctx.ui.notify(`pi-bailian-vendors: could not reorder pi's /model list labels: ${uiPatch.error}`, "warning");
-			} else {
-				ctx.ui.notify(
-					"pi-bailian-vendors: updated pi's /model list order (category label now after [provider]). Restart pi to apply.",
-					"info",
-				);
+	pi.on("session_start", async (_event, ctx) => {
+		activeCtx = ctx;
+		if (uiPatch.error) {
+			ctx.ui.notify(`pi-bailian-vendors: could not update pi's UI files: ${uiPatch.error}`, "warning");
+		} else if (uiPatch.changed) {
+			ctx.ui.notify(
+				"pi-bailian-vendors: updated pi's /model list order and /login menu. Restart pi to apply.",
+				"info",
+			);
+		}
+	});
+
+	const sharedAuth: ProviderAuth = {
+		apiKey: {
+			name: "Shared from /login bailian (or DASHSCOPE_API_KEY)",
+			check: ({ ctx, credential }) => checkBailianAuth(ctx, credential),
+			resolve: ({ ctx, credential }) => resolveBailianAuth(ctx, credential),
+		},
+	};
+
+	// Single interactive login entry that writes auth.json["bailian"] for all 10 vendor groups.
+	const primaryAuthProvider: Provider<"openai-completions"> = {
+		id: BAILIAN_AUTH_PROVIDER_ID,
+		name: BAILIAN_AUTH_PROVIDER_NAME,
+		baseUrl: defaultBaseUrl,
+		auth: {
+			apiKey: {
+				name: "DashScope API key (unlocks all 10 vendor groups)",
+				login: async (interaction) => {
+					const credential = await runBailianLogin(interaction);
+					discoveryCache = undefined;
+					lastCatalog = [];
+					needsVendorRefreshAfterLogin = true;
+					return credential;
+				},
+				check: ({ ctx, credential }) => checkBailianAuth(ctx, credential),
+				resolve: ({ ctx, credential }) => resolveBailianAuth(ctx, credential),
+			},
+		},
+		getModels: () => [],
+		refreshModels: async (context) => {
+			const resolved = resolveBailianRefreshAuth(context.credential);
+			const currentKey = resolved?.apiKey ?? "";
+			const authChanged = currentKey !== lastSyncedKey;
+			if (authChanged) {
+				lastSyncedKey = currentKey;
+				discoveryCache = undefined;
+				lastCatalog = [];
 			}
-		});
-	}
+			const notifyAfterLogin = needsVendorRefreshAfterLogin && context.allowNetwork && !context.signal.aborted;
+			if (notifyAfterLogin) needsVendorRefreshAfterLogin = false;
+			try {
+				if (resolved && context.allowNetwork && !context.signal.aborted) {
+					const catalog = await discoverModels(resolved.baseUrl, resolved.apiKey, context.signal);
+					lastCatalog = catalog;
+				}
+			} finally {
+				if (notifyAfterLogin) {
+					scheduleVendorRefresh("pi-bailian-vendors: unlocked all bailian-* vendor groups. Run /model to choose a model.");
+				} else if (authChanged) {
+					scheduleVendorRefresh();
+				}
+			}
+		},
+		stream: (model, context, options) => openAIStreams.stream(model, context, options),
+		streamSimple: (model, context, options) => openAIStreams.streamSimple(model, context, options),
+	};
+	pi.registerProvider(primaryAuthProvider);
 
 	for (const vendor of VENDOR_PROVIDERS) {
-		const fallback = filterModelsForVendor(vendor.key, STATIC_FALLBACK_CATALOG as ProviderModelConfig[], initialConfig);
-		pi.registerProvider(vendor.providerId, {
+		let vendorCatalog = toPiModels(
+			vendor.providerId,
+			defaultBaseUrl,
+			STATIC_FALLBACK_CATALOG.filter((model) => classifyVendor(model.id) === vendor.key),
+		);
+		const vendorProvider: Provider<"openai-completions"> = {
+			id: vendor.providerId,
 			name: vendor.name,
-			baseUrl,
-			apiKey: "$DASHSCOPE_API_KEY",
-			authHeader: true,
-			api: "openai-completions",
-			models: fallback,
-			async refreshModels(context) {
-				const apiKey = process.env.DASHSCOPE_API_KEY?.trim() ?? "";
-				const catalog = await discoverModels(baseUrl, apiKey, context.signal);
+			baseUrl: defaultBaseUrl,
+			auth: sharedAuth,
+			getModels: () => vendorCatalog,
+			filterModels: (models) => filterByConfig(models, loadConfig()),
+			refreshModels: async (context) => {
+				if (context.stored) {
+					const restored = context.stored.models.filter(
+						(model): model is Model<"openai-completions"> =>
+							model.provider === vendor.providerId && (!("type" in model) || model.type === "chat"),
+					);
+					const applied = await context.publish({
+						update: () => {
+							vendorCatalog = restored;
+						},
+					});
+					if (!applied) return;
+				}
+				if (!context.allowNetwork || context.signal.aborted) return;
+				const resolved = resolveBailianRefreshAuth(context.credential);
+				if (!resolved) return;
+				const catalog = await discoverModels(resolved.baseUrl, resolved.apiKey, context.signal);
+				if (context.signal.aborted) return;
 				lastCatalog = catalog;
-				return filterModelsForVendor(vendor.key, catalog, loadConfig());
+				const vendorModels = toPiModels(
+					vendor.providerId,
+					resolved.baseUrl,
+					catalog.filter((model) => classifyVendor(model.id) === vendor.key),
+				);
+				await context.publish({
+					persist: { models: vendorModels, checkedAt: Date.now() },
+					update: () => {
+						vendorCatalog = vendorModels;
+					},
+				});
 			},
-		});
+			stream: (model, context, options) => openAIStreams.stream(model, context, options),
+			streamSimple: (model, context, options) => openAIStreams.streamSimple(model, context, options),
+		};
+		pi.registerProvider(vendorProvider);
 	}
 
 	pi.registerCommand("bailian-models", {

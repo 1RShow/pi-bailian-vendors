@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "./config.ts";
 
-const PATCH_ID = 1;
+const PATCH_ID = 2;
 const PATCH_STATE_NAME = "bailian-vendors-ui-patch.json";
 const SKIP_ENV = "PI_BAILIAN_VENDORS_NO_UI_PATCH";
 
@@ -10,6 +10,10 @@ const MODEL_LINE_FROM = "${modelText}${nameText}${labelText} ${providerBadge}${d
 const MODEL_LINE_TO = "${modelText}${nameText} ${providerBadge}${labelText}${defaultBadge}";
 const SCOPED_LINE_FROM = "${modelText}${nameText}${labelText}${providerBadge}";
 const SCOPED_LINE_TO = "${modelText}${nameText}${providerBadge}${labelText}";
+const LOGIN_SRC_FROM = 'if ((!authType || authType === "api_key") && provider.auth.apiKey) {';
+const LOGIN_SRC_TO = 'if ((!authType || authType === "api_key") && provider.auth.apiKey && !provider.id.startsWith("bailian-")) {';
+const LOGIN_BUNDLE_FROM = '(!authType||authType==="api_key")&&provider.auth.apiKey&&options.push({';
+const LOGIN_BUNDLE_TO = '(!authType||authType==="api_key")&&provider.auth.apiKey&&!provider.id.startsWith("bailian-")&&options.push({';
 
 export interface UiPatchResult {
 	changed: boolean;
@@ -54,13 +58,23 @@ function patchContent(text: string): { text: string; changed: boolean } {
 		out = out.replaceAll(SCOPED_LINE_FROM, SCOPED_LINE_TO);
 		changed = true;
 	}
+	if (out.includes(LOGIN_SRC_FROM)) {
+		out = out.replaceAll(LOGIN_SRC_FROM, LOGIN_SRC_TO);
+		changed = true;
+	}
+	if (out.includes(LOGIN_BUNDLE_FROM)) {
+		out = out.replaceAll(LOGIN_BUNDLE_FROM, LOGIN_BUNDLE_TO);
+		changed = true;
+	}
 	return { text: out, changed };
 }
 
 /**
- * Patch pi's built-in model selectors so the model category label renders after the
- * `[provider]` badge (`id [bailian-x] · LLM`) instead of before it. Idempotent: the
- * change is written to pi's installed files and re-applied after pi updates.
+ * Patch pi's built-in selectors so:
+ * 1. The model category label renders after the `[provider]` badge (`id [bailian-x] · LLM`).
+ * 2. `/login` -> "Sign in with an API key" shows only the single `bailian(All Vendors)` entry
+ *    instead of all 10 `bailian-*` vendor groups.
+ * Idempotent: written to pi's installed files and re-applied after pi updates.
  */
 export function ensureModelListLabelOrder(): UiPatchResult {
 	if (process.env[SKIP_ENV] === "1" || process.env[SKIP_ENV]?.toLowerCase() === "true") {
@@ -82,9 +96,11 @@ export function ensureModelListLabelOrder(): UiPatchResult {
 		try {
 			const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as { patchId?: unknown; piVersion?: unknown };
 			if (state.patchId !== PATCH_ID || state.piVersion !== piVersion) return false;
-			// Cheap probe: if the source file was restored (e.g. pi reinstalled with the same version), rescan.
-			const probe = join(piDir, "dist", "modes", "interactive", "components", "model-selector.js");
-			if (fs.existsSync(probe) && fs.readFileSync(probe, "utf8").includes(MODEL_LINE_FROM)) return false;
+			// Cheap probe: if source files were restored (e.g. pi reinstalled with the same version), rescan.
+			const modelProbe = join(piDir, "dist", "modes", "interactive", "components", "model-selector.js");
+			if (fs.existsSync(modelProbe) && fs.readFileSync(modelProbe, "utf8").includes(MODEL_LINE_FROM)) return false;
+			const loginProbe = join(piDir, "dist", "modes", "interactive", "interactive-mode.js");
+			if (fs.existsSync(loginProbe) && fs.readFileSync(loginProbe, "utf8").includes(LOGIN_SRC_FROM)) return false;
 			return true;
 		} catch {
 			return false;
@@ -98,6 +114,8 @@ export function ensureModelListLabelOrder(): UiPatchResult {
 		const file = join(componentsDir, name);
 		if (fs.existsSync(file)) targets.push(file);
 	}
+	const interactiveModeFile = join(piDir, "dist", "modes", "interactive", "interactive-mode.js");
+	if (fs.existsSync(interactiveModeFile)) targets.push(interactiveModeFile);
 	try {
 		const chunksDir = join(piDir, "dist", "bundle", "chunks");
 		for (const name of fs.readdirSync(chunksDir)) {
@@ -111,7 +129,7 @@ export function ensureModelListLabelOrder(): UiPatchResult {
 	try {
 		for (const file of targets) {
 			const original = fs.readFileSync(file, "utf8");
-			if (!original.includes("providerBadge")) continue;
+			if (!original.includes("providerBadge") && !original.includes("provider.auth.apiKey")) continue;
 			const { text, changed } = patchContent(original);
 			if (!changed) continue;
 			fs.writeFileSync(file, text, "utf8");
