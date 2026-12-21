@@ -26,7 +26,7 @@ pi install git:github.com/1RShow/pi-bailian-vendors
 Pin a specific release tag:
 
 ```bash
-pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.0
+pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.1
 ```
 
 Install for the current project only:
@@ -65,7 +65,7 @@ export DASHSCOPE_API_KEY="sk-..."
 # $env:DASHSCOPE_API_KEY="sk-..."
 ```
 
-Run `/model` inside Pi: every model carries its vendor badge (e.g. `[bailian-qwen]`) and category label (e.g. `LLM`), and you can search by `qwen`, `kimi`, `glm`, `deepseek`, `minimax`, `mimo`, etc. CLI equivalents:
+Run `/model` inside Pi: by default it shows the 12 built-in recommended flagships (run `/bailian-models all` to show every discovered model). Every model carries its vendor badge (e.g. `[bailian-qwen]`) and category label (e.g. `LLM`), and you can search by `qwen`, `kimi`, `glm`, `deepseek`, `minimax`, `mimo`, etc. CLI equivalents:
 
 ```bash
 pi --list-models qwen
@@ -127,7 +127,7 @@ Config file `~/.pi/agent/bailian-vendors.json` (normally written by the menu):
 }
 ```
 
-- `onlyRecommended` — whether to show only recommended models (default `false`, show all)
+- `onlyRecommended` — whether to show only recommended models (default `true`, show the 12 built-in per-vendor flagships; run `/bailian-models all` to show every model)
 - `recommended` — custom recommended model IDs (exact IDs); omitted or empty means use the built-in default list
 
 Built-in default recommended models (flagship per vendor per category):
@@ -177,7 +177,7 @@ The plugin queries `GET {baseUrl}/models` with your API key and applies **exclus
 
 - Only non-chat models are excluded (image / video / audio / ASR / TTS / embedding / rerank / realtime / OCR, etc.) and distilled/safety variants (`distill`, `guard`, `moderation`, ...)
 - Everything else is included (matching the Bailian console's available model count, plus 6 non-realtime omni multimodal models for the Multimodal category) and grouped by vendor; new platform model families and vendors appear automatically, and unrecognized vendors go to `bailian-other`
-- Use `/bailian-models` recommended models when you want a curated short list
+- By default only the 12 built-in recommended flagships are shown; run `/bailian-models all` (or `/bailian-models` → **Show all models**) to show every discovered model
 
 All vendor groups share one `/models` request (30s cache, independent timeout, per-caller abort handling so concurrent refreshes never cancel each other). Before network refresh each group has a static fallback of recommended models; after refresh the API-returned IDs are authoritative. Opening `/model` triggers a refresh.
 

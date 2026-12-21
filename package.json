@@ -1,6 +1,6 @@
 {
   "name": "pi-bailian-vendors",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Pi provider extension for Alibaba Cloud Bailian (DashScope) API keys that groups models by vendor (Qwen, DeepSeek, GLM, Kimi, MiniMax, MiMo, StepFun, Ling, UniSound, and others)",
   "type": "module",
   "license": "MIT",

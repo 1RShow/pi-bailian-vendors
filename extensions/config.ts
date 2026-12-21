@@ -4,14 +4,14 @@ import { dirname, join } from "node:path";
 import { RECOMMENDED_MODEL_IDS } from "./helpers.ts";
 
 export interface BailianVendorsConfig {
-	/** Show only models in the recommended list (default: show every discovered model). */
+	/** Show only models in the recommended list (default: true, show the 12 built-in per-vendor flagships). */
 	onlyRecommended: boolean;
 	/** Custom recommended model IDs. Empty means the built-in per-vendor flagships. */
 	recommended: string[];
 }
 
 export function defaultConfig(): BailianVendorsConfig {
-	return { onlyRecommended: false, recommended: [] };
+	return { onlyRecommended: true, recommended: [] };
 }
 
 /** The user's custom recommended list, or the built-in defaults when unset. */
