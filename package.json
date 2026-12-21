@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/1RShow/pi-bailian-vendors.git"
+    "url": "git+https://github.com/1RShow/pi-bailian-vendors.git"
   },
   "homepage": "https://github.com/1RShow/pi-bailian-vendors#readme",
   "bugs": {

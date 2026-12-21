@@ -17,6 +17,24 @@ Pi provider extension for Alibaba Cloud Model Studio (Bailian / DashScope) API-k
 
 ## Install
 
+From npm (recommended):
+
+```bash
+pi install npm:pi-bailian-vendors
+```
+
+Pin a specific npm version:
+
+```bash
+pi install npm:pi-bailian-vendors@0.10.1
+```
+
+Update an unpinned npm install:
+
+```bash
+pi update npm:pi-bailian-vendors
+```
+
 From GitHub:
 
 ```bash
@@ -32,7 +50,7 @@ pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.1
 Install for the current project only:
 
 ```bash
-pi install -l git:github.com/1RShow/pi-bailian-vendors
+pi install -l npm:pi-bailian-vendors
 ```
 
 From a local folder:
@@ -51,7 +69,7 @@ Add `-l` to install for the current project only (creates `.pi/settings.json` in
 Requires Node.js 22.19+ and Pi 1.x (tested on Pi 1.10.0).
 
 ```bash
-pi install git:github.com/1RShow/pi-bailian-vendors
+pi install npm:pi-bailian-vendors
 pi
 ```
 
