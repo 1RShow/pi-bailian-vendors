@@ -26,7 +26,7 @@ pi install npm:pi-bailian-vendors
 Pin a specific npm version:
 
 ```bash
-pi install npm:pi-bailian-vendors@0.10.1
+pi install npm:pi-bailian-vendors@0.10.2
 ```
 
 Update an unpinned npm install:
@@ -44,7 +44,7 @@ pi install git:github.com/1RShow/pi-bailian-vendors
 Pin a specific release tag:
 
 ```bash
-pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.1
+pi install git:github.com/1RShow/pi-bailian-vendors@v0.10.2
 ```
 
 Install for the current project only:
@@ -66,12 +66,14 @@ Add `-l` to install for the current project only (creates `.pi/settings.json` in
 
 ## Quick start
 
-Requires Node.js 22.19+ and Pi 1.x (tested on Pi 1.10.0).
+Requires Node.js 22.19+ and Pi 1.x (tested on Pi 1.10.0 and 1.11.0).
 
 ```bash
 pi install npm:pi-bailian-vendors
 pi
 ```
+
+> On first launch (or right after upgrading Pi), the plugin patches Pi's `/model` order and `/login` menu and asks you to exit and restart `pi` once so those UI changes take effect immediately.
 
 Inside Pi, run `/login` → **Sign in with an API key** → **`bailian(All Vendors)`** (or run `/login bailian`), then paste your DashScope API key once. Pi saves it in `~/.pi/agent/auth.json` under `bailian` and unlocks all 10 `bailian-*` vendor groups immediately (no restart needed).
 
@@ -116,7 +118,7 @@ kimi-k3.1-pro [bailian-kimi] · LLM
 
 - `/login` → **Sign in with an API key** shows only the single **`bailian(All Vendors)`** entry instead of all 10 `bailian-*` vendor groups (other built-in providers are untouched)
 
-- Applied automatically once on first load (idempotent, no-op afterwards); restart pi once after the first patch so the running UI picks up the changes
+- Applied automatically once on first load (idempotent, no-op afterwards). In interactive mode Pi prompts once to exit cleanly so you can run `pi` again immediately (or press `Esc` to keep working and apply on the next restart)
 - Re-applied automatically after a pi update or reinstall (tracked per pi version in `~/.pi/agent/bailian-vendors-ui-patch.json`)
 - Set `PI_BAILIAN_VENDORS_NO_UI_PATCH=1` to opt out of this UI patch
 

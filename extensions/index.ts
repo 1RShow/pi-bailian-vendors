@@ -463,15 +463,34 @@ export default function bailianVendorsExtension(pi: ExtensionAPI): void {
 		timer.unref?.();
 	};
 
+	let uiPatchPromptHandled = false;
 	const uiPatch = ensureModelListLabelOrder();
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
+		if (uiPatchPromptHandled) return;
 		if (uiPatch.error) {
+			uiPatchPromptHandled = true;
 			ctx.ui.notify(`pi-bailian-vendors: could not update pi's UI files: ${uiPatch.error}`, "warning");
 		} else if (uiPatch.changed) {
+			uiPatchPromptHandled = true;
+			if (!ctx.hasUI) {
+				ctx.ui.notify(
+					"pi-bailian-vendors: updated pi's /model list order and /login menu. Restart pi to apply.",
+					"warning",
+				);
+				return;
+			}
+			const restartNow = await ctx.ui.confirm(
+				"Restart Pi to apply UI patch?",
+				"pi-bailian-vendors updated Pi's /model list order and /login menu. Exit Pi now so you can run `pi` again to apply it? (Press Esc to keep working; changes apply on next restart.)",
+			);
+			if (restartNow) {
+				ctx.shutdown();
+				return;
+			}
 			ctx.ui.notify(
-				"pi-bailian-vendors: updated pi's /model list order and /login menu. Restart pi to apply.",
-				"info",
+				"pi-bailian-vendors: UI patch will take effect after you restart pi (until then /login may still list bailian-* entries).",
+				"warning",
 			);
 		}
 	});
